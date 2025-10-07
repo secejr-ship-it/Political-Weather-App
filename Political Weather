@@ -1,0 +1,91 @@
+# political_weather_dashboard.py
+
+import streamlit as st
+import pandas as pd
+import plotly.express as px
+import matplotlib.pyplot as plt
+import seaborn as sns
+from sklearn.ensemble import RandomForestRegressor
+
+st.set_page_config(page_title="Political Weather Dashboard", layout="wide")
+st.title("🌦️ Political Events & Weather Dashboard")
+
+# --- Load Data ---
+# CSV structure: state,date,political_event_score,temperature,precipitation
+data = pd.read_csv("state_politics_weather.csv")
+data['date'] = pd.to_datetime(data['date'])
+
+# --- Sidebar Inputs ---
+st.sidebar.header("Input Settings")
+event_score = st.sidebar.slider("Hypothetical Political Event Score (0-10)", 0, 10, 5)
+
+st.sidebar.subheader("Optional: Describe Political Event")
+event_desc = st.sidebar.text_area("Describe political event (e.g., election, protest, legislation):")
+if st.sidebar.button("Generate AI Event Score"):
+    import openai
+    openai.api_key = "YOUR_OPENAI_API_KEY"
+    prompt = f"Convert the following political event description into a score 0-10 indicating significance: {event_desc}"
+    response = openai.Completion.create(
+        model="text-davinci-003",
+        prompt=prompt,
+        max_tokens=10
+    )
+    ai_score = response.choices[0].text.strip()
+    st.sidebar.success(f"AI-generated event score: {ai_score}")
+    event_score = float(ai_score)
+
+# --- Predict Weather for All States ---
+predictions = []
+for state in data['state'].unique():
+    state_data = data[data['state'] == state]
+    X = state_data[["political_event_score"]]
+    
+    temp_model = RandomForestRegressor(n_estimators=100, random_state=42)
+    temp_model.fit(X, state_data["temperature"])
+    pred_temp = temp_model.predict([[event_score]])[0]
+    
+    precip_model = RandomForestRegressor(n_estimators=100, random_state=42)
+    precip_model.fit(X, state_data["precipitation"])
+    pred_precip = precip_model.predict([[event_score]])[0]
+    
+    predictions.append({"state": state, "pred_temp": pred_temp, "pred_precip": pred_precip})
+
+pred_df = pd.DataFrame(predictions)
+
+# --- Interactive US Map ---
+st.subheader("🇺🇸 Click a state to see predicted weather")
+fig = px.choropleth(
+    pred_df,
+    locations="state",
+    locationmode="USA-states",
+    color="pred_temp",
+    color_continuous_scale="RdYlBu_r",
+    scope="usa",
+    labels={'pred_temp':'Predicted Temp (°C)'},
+    hover_data=['pred_precip']
+)
+fig.update_layout(clickmode='event+select')
+st.plotly_chart(fig, use_container_width=True)
+
+# --- Select State from Dropdown as Fallback for Click ---
+st.subheader("🔎 Selected State Details")
+selected_state = st.selectbox("Select a state to view detailed analysis", pred_df['state'])
+state_details = pred_df[pred_df['state'] == selected_state].iloc[0]
+
+st.write(f"**State:** {selected_state}")
+st.write(f"**Predicted Temperature:** {state_details['pred_temp']:.2f} °C")
+st.write(f"**Predicted Precipitation:** {state_details['pred_precip']:.2f} mm")
+
+# --- Historical Correlation Charts ---
+st.subheader("📈 Historical Correlations for Selected State")
+state_data = data[data['state'] == selected_state]
+
+fig, ax = plt.subplots(1, 2, figsize=(14,5))
+sns.scatterplot(x="political_event_score", y="temperature", data=state_data, ax=ax[0])
+ax[0].set_title("Political Event Score vs Temperature")
+sns.scatterplot(x="political_event_score", y="precipitation", data=state_data, ax=ax[1])
+ax[1].set_title("Political Event Score vs Precipitation")
+st.pyplot(fig)
+
+st.subheader("📅 Historical Data Table")
+st.dataframe(state_data[['date','political_event_score','temperature','precipitation']].tail(10))
